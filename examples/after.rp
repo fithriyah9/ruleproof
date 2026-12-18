@@ -1,0 +1,4 @@
+default deny
+allow proto tcp src 10.0.0.0/8 dst 192.168.1.0/24 dport 80-443
+deny proto udp src any dst 192.168.1.0/24 dport 53
+allow proto icmp src 10.0.0.0/8 dst any
