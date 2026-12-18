@@ -131,3 +131,15 @@ test("empty vs empty, empty vs default-allow", () => {
   assert.equal(r.equivalent, false);
   assert.ok(r.onlyB > 0n);
 });
+
+test("scale: 500-rule policy verifies and audits within budget", () => {
+  const lines = ["default deny"];
+  for (let i = 0; i < 500; i++) {
+    lines.push(`allow proto tcp src 10.${i % 256}.0.0/16 dst 192.168.0.0/16 dport ${1000 + i}`);
+  }
+  const policy = P(lines.join("\n"));
+  assert.equal(comparePolicies(policy, policy).equivalent, true);
+  const audits = auditPolicy(policy);
+  assert.equal(audits.length, 500);
+  assert.ok(audits.every((a) => a.status === "effective"));
+});

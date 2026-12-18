@@ -51,6 +51,12 @@ export class BudgetError extends Error {
     super(message);
     this.name = "BudgetError";
   }
+  static exceeded(): BudgetError {
+    return new BudgetError(
+      "solver budget exceeded: policy pair is too complex to decide " +
+        "within the configured limit (raise --budget to retry)",
+    );
+  }
 }
 
 export class InternalError extends Error {

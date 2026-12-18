@@ -54,6 +54,12 @@ class BudgetError extends Error {
     super(message);
     this.name = "BudgetError";
   }
+  static exceeded()              {
+    return new BudgetError(
+      "solver budget exceeded: policy pair is too complex to decide " +
+        "within the configured limit (raise --budget to retry)",
+    );
+  }
 }
 
 class InternalError extends Error {
@@ -870,21 +876,25 @@ function partitionKey(p           )         {
 }
 
 class Budget {
-  remaining        ;
+  // Two counters: expensive box splits (the configured limit) and cheap
+  // overlap scans (a generous multiple, so realistic 500-rule policies
+  // decide easily while pathological blowups still fail cleanly).
+  splits        ;
+  scans        ;
   constructor(limit         = DEFAULT_BUDGET) {
     if (!Number.isInteger(limit) || limit < 1) {
       throw new BudgetError("budget must be a positive integer");
     }
-    this.remaining = limit;
+    this.splits = limit;
+    this.scans = limit * 1000;
   }
   spend(n         = 1)       {
-    this.remaining -= n;
-    if (this.remaining < 0) {
-      throw new BudgetError(
-        "solver budget exceeded: policy pair is too complex to decide " +
-          "within the configured limit (raise --budget to retry)",
-      );
-    }
+    this.splits -= n;
+    if (this.splits < 0) throw BudgetError.exceeded();
+  }
+  scan()       {
+    this.scans -= 1;
+    if (this.scans < 0) throw BudgetError.exceeded();
   }
 }
 
@@ -924,8 +934,9 @@ function overlaps(a     , b     )          {
 
 // Exact a \ b as a list of disjoint boxes (at most 8 pieces).
 function subtractBox(a     , b     , budget        )        {
-  budget.spend();
+  budget.scan();
   if (!overlaps(a, b)) return [a];
+  budget.spend();
   const pieces        = [];
   let rest      = [
     [a[0][0], a[0][1]],
@@ -969,7 +980,7 @@ function subtractMany(boxes       , cutters       , budget        )        {
     for (const box of current) {
       for (const piece of subtractBox(box, cutter, budget)) next.push(piece);
     }
-    budget.spend(next.length);
+    if (next.length > current.length) budget.spend(next.length - current.length);
     current = next;
   }
   return current;
@@ -1003,7 +1014,6 @@ function allowRegion(policy        , budget        )         {
         for (const piece of effective) allow.push(piece);
       }
       for (const piece of effective) decided.push(piece);
-      budget.spend(decided.length > 0 ? 1 : 0);
     }
     if (policy.defaultAction === "allow") {
       const rest = subtractMany([fullBox(part.family, part.proto)], decided, budget);
@@ -1106,12 +1116,15 @@ function auditPolicy(
   const n = policy.rules.length;
   const effectivePackets = new Array        (n).fill(0n);
   const matchedPackets = new Array        (n).fill(0n);
-  // coveredBySingle[i]: in every partition where rule i applies, some
-  // single earlier rule covers its whole box there.
   const coveredBySingle = new Array         (n).fill(true);
   const appliesSomewhere = new Array         (n).fill(false);
+  // Effective boxes per partition per rule, kept for the redundancy pass.
+  const effectiveBoxes = new Map                 ();
 
   for (const part of PARTITIONS) {
+    const key = partitionKey(part);
+    const perRule          = Array.from({ length: n }, () => []);
+    effectiveBoxes.set(key, perRule);
     const decided        = [];
     const earlierBoxes                 = [];
     for (let i = 0; i < n; i++) {
@@ -1121,6 +1134,7 @@ function auditPolicy(
       appliesSomewhere[i] = true;
       matchedPackets[i] += boxVolume(box);
       const effective = subtractMany([box], decided, budget);
+      perRule[i] = effective;
       effectivePackets[i] += regionVolume(effective);
       let single = false;
       for (let j = 0; j < i; j++) {
@@ -1135,32 +1149,55 @@ function auditPolicy(
     }
   }
 
-  const audits              = [];
-  for (let i = 0; i < n; i++) {
-    const shadowed = effectivePackets[i] === 0n;
-    let redundant         ;
-    if (shadowed) {
-      redundant = true;
-    } else {
-      const without         = {
-        defaultAction: policy.defaultAction,
-        rules: policy.rules.filter((_, j) => j !== i),
-      };
-      // Fresh budget per redundancy proof so one hard rule cannot starve
-      // the rest; the limit still bounds each individual proof.
-      redundant = comparePolicies(policy, without, budgetLimit).equivalent;
+  // Redundancy in one reverse pass: maintain the suffix decision map
+  // (disjoint boxes labelled with the action later rules would take).
+  // Rule i is redundant iff, on its whole effective region, the suffix
+  // (later rules, else default) already decides the same action.
+  const redundant = new Array         (n).fill(true);
+  for (const part of PARTITIONS) {
+    const perRule = effectiveBoxes.get(partitionKey(part))           ;
+    const decision                                 = [];
+    for (let i = n - 1; i >= 0; i--) {
+      const rule = policy.rules[i];
+      const pieces = perRule[i];
+      if (pieces.length > 0 && redundant[i]) {
+        for (const entry of decision) {
+          if (entry.action === rule.action) continue;
+          budget.scan();
+          if (pieces.some((piece) => overlaps(piece, entry.box))) {
+            redundant[i] = false;
+            break;
+          }
+        }
+        if (redundant[i] && policy.defaultAction !== rule.action) {
+          const uncovered = subtractMany(
+            pieces,
+            decision.map((d) => d.box),
+            budget,
+          );
+          if (uncovered.length > 0) redundant[i] = false;
+        }
+      }
+      const box = ruleBox(rule, part);
+      if (box !== null) {
+        const fresh = subtractMany([box], decision.map((d) => d.box), budget);
+        for (const piece of fresh) decision.push({ box: piece, action: rule.action });
+      }
     }
-    audits.push({
+  }
+
+  return policy.rules.map((rule, i) => {
+    const shadowed = effectivePackets[i] === 0n;
+    return {
       index: i,
-      action: policy.rules[i].action,
+      action: rule.action,
       status: shadowed ? "shadowed" : "effective",
       unionShadow: shadowed && appliesSomewhere[i] && !coveredBySingle[i],
-      redundant,
+      redundant: redundant[i],
       effectivePackets: effectivePackets[i],
       matchedPackets: matchedPackets[i],
-    });
-  }
-  return audits;
+    }             ;
+  });
 }
 
 // ---- src/convert.ts ----

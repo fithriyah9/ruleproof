@@ -105,7 +105,7 @@ Every claim in this README is mapped to the test that backs it in
 - **Not modelled** (rejected, not approximated): stateful inspection, NAT,
   ICMP type/code, L7 fields, vendor formats beyond the AWS subset.
 - **Hard limits**: 1 MiB input, 2,000 rules, solver budget 60,000
-  operations by default (`--budget N`). Exceeding them is a clean error.
+  box-split operations by default (`--budget N`). Exceeding them is a clean error.
 - **Zero dependencies.** Node 24 runs the TypeScript directly; the web
   bundle is generated from the same sources by a 30-line script.
 

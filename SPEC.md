@@ -152,8 +152,9 @@ Exceeding any limit is a clean `budget exceeded` error (exit 3), never a
 hang, OOM, or partial answer:
 
 - input file ≤ 1 MiB, line ≤ 4096 chars, rules ≤ 2000 per policy;
-- solver box budget: ≤ 60000 live boxes / subtraction steps per partition
-  set (configurable via `--budget`, minimum 1);
+- solver budget: ≤ 60000 box-split operations by default
+  (configurable via `--budget`, minimum 1), plus a proportional cap on
+  overlap scans;
 - audit redundancy checks reuse the same budget.
 
 ## 7. Exit codes
