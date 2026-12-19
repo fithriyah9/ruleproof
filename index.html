@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RuleProof playground — exact firewall-policy equivalence</title>
+<style>
+  :root { --ink:#172b4d; --muted:#555; --accent:#0052cc; --surface:#f4f5f7; --line:#dfe1e6; }
+  body { color:var(--ink); font-family: system-ui, sans-serif; margin: 2rem auto; max-width: 1100px; padding: 0 1rem; line-height: 1.45; }
+  h1 { font-size: 1.6rem; margin-bottom: .2rem; }
+  .sub { color: #555; margin-top: 0; }
+  .cols { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; }
+  @media (max-width: 760px) { .cols { grid-template-columns: 1fr; } }
+  textarea { width: 100%; height: 180px; font-family: ui-monospace, monospace; font-size: 13px; box-sizing: border-box; }
+  label { font-weight: 600; display: block; margin-bottom: .3rem; }
+  .row { margin: 1rem 0; display: flex; gap: .5rem; flex-wrap: wrap; }
+  button { padding: .5rem 1rem; font-size: 1rem; cursor: pointer; background:var(--accent); color:#fff; border:1px solid var(--accent); border-radius:6px; font-weight:600; }
+  button:focus-visible, textarea:focus-visible { outline:3px solid var(--accent); outline-offset:2px; }
+  textarea { border:1px solid var(--line); border-radius:6px; padding:.5rem; }
+  pre { background: #111; color: #eee; padding: 1rem; overflow-x: auto; min-height: 4rem; white-space: pre-wrap; }
+  code { background: #eee; padding: 0 .25rem; }
+</style>
+</head>
+<body>
+<h1>RuleProof playground</h1>
+<p class="sub">Exact firewall-policy equivalence — not sampling. If two policies differ,
+you get a concrete counterexample packet, re-checked by an independent naive evaluator.
+Runs entirely in your browser; the code is the same tested core as the CLI.</p>
+
+<div class="cols">
+  <div>
+    <label for="a">Policy A (DSL, JSON IR, or AWS security-group JSON)</label>
+    <textarea id="a">default deny
+allow proto tcp src 10.0.0.0/8 dst 192.168.1.0/24 dport 443
+allow proto tcp src 10.0.0.0/8 dst 192.168.1.0/24 dport 80
+deny proto udp src any dst 192.168.1.0/24 dport 53
+allow proto icmp src 10.0.0.0/8 dst any</textarea>
+  </div>
+  <div>
+    <label for="b">Policy B</label>
+    <textarea id="b">default deny
+allow proto tcp src 10.0.0.0/8 dst 192.168.1.0/24 dport 80-443
+deny proto udp src any dst 192.168.1.0/24 dport 53
+allow proto icmp src 10.0.0.0/8 dst any</textarea>
+  </div>
+</div>
+
+<div class="row">
+  <button id="verify">Verify A ≡ B</button>
+  <button id="audit">Audit A (shadow / redundant)</button>
+  <button id="aws">Convert A to AWS security group</button>
+  <button id="swap">Try an equivalent pair</button>
+</div>
+
+<pre id="out">Press “Verify A ≡ B”. The prefilled pair differs: B widened dport 80 and 443 into the range 80-443.</pre>
+
+<p>Ambiguous input is rejected, never guessed: try <code>010.0.0.0/8</code> (octal-looking),
+<code>10.0.0.1/8</code> (host bits set), or ports on <code>proto icmp</code>.</p>
+
+<script src="ruleproof.js"></script>
+<script>
+const $ = (id) => document.getElementById(id);
+function show(text) { $("out").textContent = text; }
+function parse(id) { return window.RuleProof.parsePolicy($(id).value); }
+
+$("verify").onclick = () => {
+  try {
+    const r = window.RuleProof.comparePolicies(parse("a"), parse("b"));
+    if (r.equivalent) {
+      show("EQUIVALENT — both policies allow exactly the same packets (proved over the full IPv4+IPv6 packet space).");
+    } else {
+      show("NOT EQUIVALENT\n" +
+        "witness packet: " + r.witness.text + "\n" +
+        "  policy A: " + r.witness.aAction + "\n" +
+        "  policy B: " + r.witness.bAction + "\n" +
+        "packets allowed only by A: " + r.onlyA + "\n" +
+        "packets allowed only by B: " + r.onlyB);
+    }
+  } catch (e) { show("ERROR (" + e.name + "): " + e.message); }
+};
+
+$("audit").onclick = () => {
+  try {
+    const audits = window.RuleProof.auditPolicy(parse("a"));
+    show(audits.map((a) =>
+      "rule " + (a.index + 1) + " (" + a.action + "): " + a.status +
+      (a.unionShadow ? ", union-shadow" : "") +
+      (a.redundant ? ", redundant" : "") +
+      " — decides " + a.effectivePackets + " of " + a.matchedPackets + " matched packets"
+    ).join("\n") || "no rules");
+  } catch (e) { show("ERROR (" + e.name + "): " + e.message); }
+};
+
+$("aws").onclick = () => {
+  try {
+    const r = window.RuleProof.policyToAwsSg(parse("a"));
+    if (r.ok) {
+      show("Converted and PROVED equivalent:\n" + JSON.stringify({ ingress: r.ingress }, null, 2));
+    } else {
+      show("Cannot convert without changing semantics.\n" +
+        "witness: " + r.witness.text + "\n" +
+        "  input policy: " + r.witness.aAction +
+        "; a security group would have to: " + r.witness.bAction);
+    }
+  } catch (e) { show("ERROR (" + e.name + "): " + e.message); }
+};
+
+$("swap").onclick = () => {
+  $("a").value = "allow proto tcp src 10.0.0.0/8 dst any dport 443";
+  $("b").value = "allow proto tcp src 10.0.0.0/9 dst any dport 443\nallow proto tcp src 10.128.0.0/9 dst any dport 443";
+  $("verify").click();
+};
+</script>
+</body>
+</html>
