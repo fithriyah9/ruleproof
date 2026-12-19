@@ -3,7 +3,7 @@
 // of the allow region, then verified equivalent to the input by the exact
 // solver before anything is emitted. If verification fails, the witness
 // packet is reported instead of an approximate group.
-import { DEFAULT_BUDGET } from "./model.ts";
+import { BudgetError, DEFAULT_BUDGET, MAX_RULES } from "./model.ts";
 import type { Policy, Rule } from "./model.ts";
 import { formatCidr, intervalToCidrs, parseCidr } from "./ip.ts";
 import {
@@ -116,28 +116,50 @@ export function policyToAwsSg(
   const kept = cands.filter(
     (c) => c.protocol === "-1" || !minusOne.has(c.cidr),
   );
-  const merged = new Map<string, Cand>();
+  // Group by protocol+CIDR and merge every overlapping/touching dport
+  // range (sort first, then sweep — checking only the first stored range
+  // would leave later ranges unmerged and inflate the rule count).
+  const groups = new Map<string, Cand[]>();
   for (const c of kept) {
     const key = `${c.protocol}|${c.cidr}`;
-    const existing = merged.get(key);
-    if (!existing) {
-      merged.set(key, { ...c });
-    } else if (c.dport && existing.dport) {
-      // Only merge when ranges overlap or touch; otherwise keep both by
-      // using a distinct key. (Exactness does not depend on merging.)
-      if (c.dport[0] <= existing.dport[1] + 1 && existing.dport[0] <= c.dport[1] + 1) {
-        existing.dport = [
-          Math.min(existing.dport[0], c.dport[0]),
-          Math.max(existing.dport[1], c.dport[1]),
-        ];
+    const group = groups.get(key);
+    if (group) group.push(c);
+    else groups.set(key, [c]);
+  }
+  const mergedCands: Cand[] = [];
+  for (const group of groups.values()) {
+    if (!group[0].dport) {
+      mergedCands.push({ ...group[0], dport: null });
+      continue;
+    }
+    const ranges = group
+      .map((c) => c.dport as [number, number])
+      .sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+    let cur: [number, number] = [...ranges[0]];
+    for (let i = 1; i < ranges.length; i++) {
+      const r = ranges[i];
+      if (r[0] <= cur[1] + 1) {
+        cur[1] = Math.max(cur[1], r[1]);
       } else {
-        merged.set(`${key}|${c.dport[0]}-${c.dport[1]}`, { ...c });
+        mergedCands.push({ ...group[0], dport: cur });
+        cur = [...r];
       }
     }
+    mergedCands.push({ ...group[0], dport: cur });
   }
-  const finalCands = [...merged.values()].sort((x, y) =>
-    (x.cidr + x.protocol).localeCompare(y.cidr + y.protocol),
-  );
+  const finalCands = mergedCands.sort((x, y) => {
+    const a = `${x.family}|${x.cidr}|${x.protocol}|${x.dport?.[0] ?? -1}`;
+    const b = `${y.family}|${y.cidr}|${y.protocol}|${y.dport?.[0] ?? -1}`;
+    return a < b ? -1 : a > b ? 1 : 0;
+  });
+  if (finalCands.length > MAX_RULES) {
+    // Never emit a group our own parser (or AWS) would reject for size:
+    // fail cleanly as a budget error instead of an unusable success.
+    throw new BudgetError(
+      `converted security group would need ${finalCands.length} rules ` +
+        `(limit ${MAX_RULES}); refusing to emit an oversized group`,
+    );
+  }
 
   // Build the candidate as a Policy and prove equivalence exactly.
   const candidateRules: Rule[] = finalCands.map((c) => ({
@@ -161,6 +183,11 @@ export function policyToAwsSg(
     if (c.dport) {
       r.fromPort = c.dport[0];
       r.toPort = c.dport[1];
+    } else {
+      // AWS encodes icmp/-1 with -1/-1 in the port fields; emit that
+      // form so the output is valid AWS, not just valid RuleProof.
+      r.fromPort = -1;
+      r.toPort = -1;
     }
     if (c.family === 4) r.cidrIpv4 = c.cidr;
     else r.cidrIpv6 = c.cidr;

@@ -565,7 +565,13 @@ function rejectDuplicateKeys(text        )       {
           out += String.fromCharCode(parseInt(text.slice(i + 2, i + 6), 16));
           i += 6;
         } else {
-          out += esc;
+          // Decode exactly as JSON.parse does, or duplicate detection
+          // could be evaded (e.g. "a\nb" vs "a\u000ab" are the same key).
+          const decoded                         = {
+            '"': '"', "\\": "\\", "/": "/", b: "\b",
+            f: "\f", n: "\n", r: "\r", t: "\t",
+          };
+          out += decoded[esc] ?? esc;
           i += 2;
         }
       } else {
@@ -603,9 +609,46 @@ function rejectDuplicateKeys(text        )       {
   }
 }
 
+// Every number in both JSON schemas is an integer, and JSON.parse would
+// silently normalise 443.0, 1e3 and -0 to plain integers. The spec
+// rejects those spellings, so scan raw number tokens (outside strings)
+// and require the canonical integer form -?(0|[1-9][0-9]*), with -0
+// rejected as ambiguous. Range checks happen after parsing.
+function rejectNonCanonicalNumbers(text        )       {
+  let i = 0;
+  const n = text.length;
+  while (i < n) {
+    const c = text[i];
+    if (c === '"') {
+      i++;
+      while (i < n && text[i] !== '"') {
+        if (text[i] === "\\") i++;
+        i++;
+      }
+      i++;
+    } else if (c === "-" || (c >= "0" && c <= "9")) {
+      const start = i;
+      if (c === "-") i++;
+      while (i < n && text[i] >= "0" && text[i] <= "9") i++;
+      const intPart = text.slice(start, i);
+      if (i < n && (text[i] === "." || text[i] === "e" || text[i] === "E")) {
+        throw new ParseError(
+          "non-canonical JSON number (fractions/exponents are not integers here)",
+        );
+      }
+      if (intPart === "-0" || intPart === "-" || intPart === "") {
+        throw new ParseError(`non-canonical JSON number '${intPart}'`);
+      }
+    } else {
+      i++;
+    }
+  }
+}
+
 function parseJsonStrict(text        )          {
   checkSize(text);
   rejectDuplicateKeys(text);
+  rejectNonCanonicalNumbers(text);
   try {
     return JSON.parse(text);
   } catch (e) {
@@ -834,7 +877,11 @@ function formatPacket(packet        )         {
   const src = formatAddress(packet.family, packet.src);
   const dst = formatAddress(packet.family, packet.dst);
   if (packet.proto === "tcp" || packet.proto === "udp") {
-    return `${packet.proto} ${src}:${packet.sport} -> ${dst}:${packet.dport}`;
+    // Bracket IPv6 so the port separator is unambiguous
+    // ("tcp [2001:db8::]:0", never "tcp 2001:db8:::0").
+    const s = packet.family === 6 ? `[${src}]` : src;
+    const d = packet.family === 6 ? `[${dst}]` : dst;
+    return `${packet.proto} ${s}:${packet.sport} -> ${d}:${packet.dport}`;
   }
   return `${packet.proto} ${src} -> ${dst}`;
 }
@@ -1153,10 +1200,16 @@ function auditPolicy(
   // (disjoint boxes labelled with the action later rules would take).
   // Rule i is redundant iff, on its whole effective region, the suffix
   // (later rules, else default) already decides the same action.
+  // Inserting rule i into the map must OVERRIDE later entries on its box
+  // (first match wins, and i precedes them): subtract its box from every
+  // existing entry, then add the box itself. Subtracting the map from
+  // the box instead would invert first-match order and mislabel rules
+  // whose removal exposes an opposite-action rule behind a same-action
+  // catch-all (caught by the audit-vs-removal differential test).
   const redundant = new Array         (n).fill(true);
   for (const part of PARTITIONS) {
     const perRule = effectiveBoxes.get(partitionKey(part))           ;
-    const decision                                 = [];
+    let decision                                 = [];
     for (let i = n - 1; i >= 0; i--) {
       const rule = policy.rules[i];
       const pieces = perRule[i];
@@ -1180,8 +1233,14 @@ function auditPolicy(
       }
       const box = ruleBox(rule, part);
       if (box !== null) {
-        const fresh = subtractMany([box], decision.map((d) => d.box), budget);
-        for (const piece of fresh) decision.push({ box: piece, action: rule.action });
+        const next                                 = [];
+        for (const entry of decision) {
+          for (const piece of subtractBox(entry.box, box, budget)) {
+            next.push({ box: piece, action: entry.action });
+          }
+        }
+        next.push({ box, action: rule.action });
+        decision = next;
       }
     }
   }
@@ -1310,28 +1369,50 @@ function policyToAwsSg(
   const kept = cands.filter(
     (c) => c.protocol === "-1" || !minusOne.has(c.cidr),
   );
-  const merged = new Map              ();
+  // Group by protocol+CIDR and merge every overlapping/touching dport
+  // range (sort first, then sweep — checking only the first stored range
+  // would leave later ranges unmerged and inflate the rule count).
+  const groups = new Map                ();
   for (const c of kept) {
     const key = `${c.protocol}|${c.cidr}`;
-    const existing = merged.get(key);
-    if (!existing) {
-      merged.set(key, { ...c });
-    } else if (c.dport && existing.dport) {
-      // Only merge when ranges overlap or touch; otherwise keep both by
-      // using a distinct key. (Exactness does not depend on merging.)
-      if (c.dport[0] <= existing.dport[1] + 1 && existing.dport[0] <= c.dport[1] + 1) {
-        existing.dport = [
-          Math.min(existing.dport[0], c.dport[0]),
-          Math.max(existing.dport[1], c.dport[1]),
-        ];
+    const group = groups.get(key);
+    if (group) group.push(c);
+    else groups.set(key, [c]);
+  }
+  const mergedCands         = [];
+  for (const group of groups.values()) {
+    if (!group[0].dport) {
+      mergedCands.push({ ...group[0], dport: null });
+      continue;
+    }
+    const ranges = group
+      .map((c) => c.dport                    )
+      .sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+    let cur                   = [...ranges[0]];
+    for (let i = 1; i < ranges.length; i++) {
+      const r = ranges[i];
+      if (r[0] <= cur[1] + 1) {
+        cur[1] = Math.max(cur[1], r[1]);
       } else {
-        merged.set(`${key}|${c.dport[0]}-${c.dport[1]}`, { ...c });
+        mergedCands.push({ ...group[0], dport: cur });
+        cur = [...r];
       }
     }
+    mergedCands.push({ ...group[0], dport: cur });
   }
-  const finalCands = [...merged.values()].sort((x, y) =>
-    (x.cidr + x.protocol).localeCompare(y.cidr + y.protocol),
-  );
+  const finalCands = mergedCands.sort((x, y) => {
+    const a = `${x.family}|${x.cidr}|${x.protocol}|${x.dport?.[0] ?? -1}`;
+    const b = `${y.family}|${y.cidr}|${y.protocol}|${y.dport?.[0] ?? -1}`;
+    return a < b ? -1 : a > b ? 1 : 0;
+  });
+  if (finalCands.length > MAX_RULES) {
+    // Never emit a group our own parser (or AWS) would reject for size:
+    // fail cleanly as a budget error instead of an unusable success.
+    throw new BudgetError(
+      `converted security group would need ${finalCands.length} rules ` +
+        `(limit ${MAX_RULES}); refusing to emit an oversized group`,
+    );
+  }
 
   // Build the candidate as a Policy and prove equivalence exactly.
   const candidateRules         = finalCands.map((c) => ({
@@ -1355,6 +1436,11 @@ function policyToAwsSg(
     if (c.dport) {
       r.fromPort = c.dport[0];
       r.toPort = c.dport[1];
+    } else {
+      // AWS encodes icmp/-1 with -1/-1 in the port fields; emit that
+      // form so the output is valid AWS, not just valid RuleProof.
+      r.fromPort = -1;
+      r.toPort = -1;
     }
     if (c.family === 4) r.cidrIpv4 = c.cidr;
     else r.cidrIpv6 = c.cidr;

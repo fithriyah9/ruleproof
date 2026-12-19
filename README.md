@@ -14,7 +14,7 @@ only when the conversion is *proved* semantics-preserving.
 
 Ambiguous input is rejected, never guessed: `010.0.0.0/8` (octal-looking),
 `10.1/16` (shorthand), `10.0.0.1/8` (host bits set), ports on `proto icmp`,
-duplicate JSON keys, ICMP type codes hiding in AWS port fields — all are
+duplicate JSON keys, non-canonical JSON numbers (`443.0`, `1e3`), ICMP type codes hiding in AWS port fields — all are
 clean parse errors with line/column positions. Pathological inputs hit a
 hard solver budget and fail cleanly (exit 3) instead of hanging.
 
@@ -94,7 +94,15 @@ Every claim in this README is mapped to the test that backs it in
 - **5,000 single-character mutation-fuzz inputs**: parser must fail cleanly
   or produce a policy the solver decides — never crash;
 - union-shadow / redundancy audit cases, exact diff counts, budget
-  exhaustion, round-trips (DSL/JSON/AWS), CLI exit codes, web bundle.
+  exhaustion, round-trips (DSL/JSON/AWS), CLI exit codes, web bundle;
+- **second hostile pass** (`test/adversarial.test.ts`): audit redundancy
+  differentially checked against removal-equivalence on 250 seeded
+  policies (this caught and fixed a real first-match-order bug in the
+  audit pass), non-canonical JSON numbers (`443.0`, `1e3`, `-0`),
+  duplicate keys via differing escapes, deeply nested JSON, IPv6
+  witness bracketing, oversized file/stdin rejection before parsing,
+  AWS `-1/-1` port encoding, oversized-group refusal, and 200 seeded
+  conversion round-trips. **125 tests, all passing.**
 
 ## Decisions and limits
 

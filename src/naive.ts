@@ -43,7 +43,11 @@ export function formatPacket(packet: Packet): string {
   const src = formatAddress(packet.family, packet.src);
   const dst = formatAddress(packet.family, packet.dst);
   if (packet.proto === "tcp" || packet.proto === "udp") {
-    return `${packet.proto} ${src}:${packet.sport} -> ${dst}:${packet.dport}`;
+    // Bracket IPv6 so the port separator is unambiguous
+    // ("tcp [2001:db8::]:0", never "tcp 2001:db8:::0").
+    const s = packet.family === 6 ? `[${src}]` : src;
+    const d = packet.family === 6 ? `[${dst}]` : dst;
+    return `${packet.proto} ${s}:${packet.sport} -> ${d}:${packet.dport}`;
   }
   return `${packet.proto} ${src} -> ${dst}`;
 }

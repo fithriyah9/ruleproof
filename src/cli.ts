@@ -1,11 +1,12 @@
 #!/usr/bin/env node
 // RuleProof CLI. Exit codes: 0 ok/equivalent, 1 differ/impossible,
 // 2 parse or usage error, 3 budget exceeded, 4 internal error.
-import { readFileSync } from "node:fs";
+import { closeSync, openSync, readSync, statSync } from "node:fs";
 import {
   BudgetError,
   DEFAULT_BUDGET,
   InternalError,
+  MAX_INPUT_BYTES,
   ParseError,
 } from "./model.ts";
 import type { Packet, Policy } from "./model.ts";
@@ -34,17 +35,48 @@ Exit codes: 0 ok/equivalent · 1 differ/impossible · 2 parse/usage ·
 3 budget exceeded · 4 internal error`;
 
 let stdinUsed = false;
+// Read at most MAX_INPUT_BYTES+1 bytes: the 1 MiB limit must bite before
+// a hostile multi-gigabyte file or stdin stream is loaded into memory.
+function readCapped(fd: number, path: string): string {
+  const chunks: Buffer[] = [];
+  let total = 0;
+  const buf = Buffer.alloc(65536);
+  for (;;) {
+    const n = readSync(fd, buf, 0, buf.length, null);
+    if (n === 0) break;
+    total += n;
+    if (total > MAX_INPUT_BYTES) {
+      throw new ParseError(`${path}: input exceeds ${MAX_INPUT_BYTES} bytes`);
+    }
+    chunks.push(Buffer.from(buf.subarray(0, n)));
+  }
+  return Buffer.concat(chunks).toString("utf8");
+}
+
 function readPolicy(path: string): Policy {
   let text: string;
   if (path === "-") {
     if (stdinUsed) throw new ParseError("stdin can be used for only one policy");
     stdinUsed = true;
-    text = readFileSync(0, "utf8");
+    text = readCapped(0, path);
   } else {
+    let fd: number;
     try {
-      text = readFileSync(path, "utf8");
+      if (statSync(path).size > MAX_INPUT_BYTES) {
+        throw new ParseError(`${path}: input exceeds ${MAX_INPUT_BYTES} bytes`);
+      }
+      fd = openSync(path, "r");
     } catch (e) {
+      if (e instanceof ParseError) throw e;
       throw new ParseError(`cannot read ${path}: ${(e as Error).message}`);
+    }
+    try {
+      text = readCapped(fd, path);
+    } catch (e) {
+      if (e instanceof ParseError) throw e;
+      throw new ParseError(`cannot read ${path}: ${(e as Error).message}`);
+    } finally {
+      closeSync(fd);
     }
   }
   try {
@@ -57,14 +89,22 @@ function readPolicy(path: string): Policy {
   }
 }
 
-function takeBudget(args: string[]): { rest: string[]; budget: number } {
+function takeBudget(
+  args: string[],
+): { rest: string[]; budget: number; budgetGiven: boolean } {
   const rest: string[] = [];
   let budget = DEFAULT_BUDGET;
+  let budgetGiven = false;
   for (let i = 0; i < args.length; i++) {
     if (args[i] === "--budget") {
+      if (budgetGiven) throw new ParseError("--budget given twice");
+      budgetGiven = true;
       const v = args[i + 1];
-      if (v === undefined) {
-        throw new ParseError("--budget needs a positive integer");
+      if (
+        v === undefined || v.length === 0 ||
+        (v.length > 1 && v[0] === "0")
+      ) {
+        throw new ParseError("--budget needs a positive integer (no leading zeros)");
       }
       for (const ch of v) {
         if (ch < "0" || ch > "9") {
@@ -80,7 +120,7 @@ function takeBudget(args: string[]): { rest: string[]; budget: number } {
       rest.push(args[i]);
     }
   }
-  return { rest, budget };
+  return { rest, budget, budgetGiven };
 }
 
 function parseEndpoint(s: string, needPort: boolean, what: string) {
@@ -111,6 +151,9 @@ function parseEndpoint(s: string, needPort: boolean, what: string) {
     throw new ParseError(`${what}: ports are not allowed for icmp/other`);
   }
   const { family, value } = parseAddress(addrText);
+  if (s.startsWith("[") && family !== 6) {
+    throw new ParseError(`${what}: brackets are only for IPv6 endpoints`);
+  }
   return { family, value, port };
 }
 
@@ -120,7 +163,13 @@ function main(argv: string[]): number {
     console.log(USAGE);
     return cmd === undefined ? 2 : 0;
   }
-  const { rest: args, budget } = takeBudget(rawArgs);
+  const { rest: args, budget, budgetGiven } = takeBudget(rawArgs);
+  if (
+    budgetGiven &&
+    cmd !== "verify" && cmd !== "diff" && cmd !== "audit" && cmd !== "convert"
+  ) {
+    throw new ParseError(`--budget does not apply to ${cmd}`);
+  }
 
   switch (cmd) {
     case "check": {
@@ -205,6 +254,7 @@ function main(argv: string[]): number {
       const files: string[] = [];
       for (let i = 0; i < args.length; i++) {
         if (args[i] === "--to") {
+          if (to !== null) throw new ParseError("--to given twice");
           to = args[i + 1] ?? null;
           i++;
         } else files.push(args[i]);

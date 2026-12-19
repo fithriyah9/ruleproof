@@ -264,7 +264,13 @@ function rejectDuplicateKeys(text: string): void {
           out += String.fromCharCode(parseInt(text.slice(i + 2, i + 6), 16));
           i += 6;
         } else {
-          out += esc;
+          // Decode exactly as JSON.parse does, or duplicate detection
+          // could be evaded (e.g. "a\nb" vs "a\u000ab" are the same key).
+          const decoded: Record<string, string> = {
+            '"': '"', "\\": "\\", "/": "/", b: "\b",
+            f: "\f", n: "\n", r: "\r", t: "\t",
+          };
+          out += decoded[esc] ?? esc;
           i += 2;
         }
       } else {
@@ -302,9 +308,46 @@ function rejectDuplicateKeys(text: string): void {
   }
 }
 
+// Every number in both JSON schemas is an integer, and JSON.parse would
+// silently normalise 443.0, 1e3 and -0 to plain integers. The spec
+// rejects those spellings, so scan raw number tokens (outside strings)
+// and require the canonical integer form -?(0|[1-9][0-9]*), with -0
+// rejected as ambiguous. Range checks happen after parsing.
+function rejectNonCanonicalNumbers(text: string): void {
+  let i = 0;
+  const n = text.length;
+  while (i < n) {
+    const c = text[i];
+    if (c === '"') {
+      i++;
+      while (i < n && text[i] !== '"') {
+        if (text[i] === "\\") i++;
+        i++;
+      }
+      i++;
+    } else if (c === "-" || (c >= "0" && c <= "9")) {
+      const start = i;
+      if (c === "-") i++;
+      while (i < n && text[i] >= "0" && text[i] <= "9") i++;
+      const intPart = text.slice(start, i);
+      if (i < n && (text[i] === "." || text[i] === "e" || text[i] === "E")) {
+        throw new ParseError(
+          "non-canonical JSON number (fractions/exponents are not integers here)",
+        );
+      }
+      if (intPart === "-0" || intPart === "-" || intPart === "") {
+        throw new ParseError(`non-canonical JSON number '${intPart}'`);
+      }
+    } else {
+      i++;
+    }
+  }
+}
+
 function parseJsonStrict(text: string): unknown {
   checkSize(text);
   rejectDuplicateKeys(text);
+  rejectNonCanonicalNumbers(text);
   try {
     return JSON.parse(text);
   } catch (e) {

@@ -314,10 +314,16 @@ export function auditPolicy(
   // (disjoint boxes labelled with the action later rules would take).
   // Rule i is redundant iff, on its whole effective region, the suffix
   // (later rules, else default) already decides the same action.
+  // Inserting rule i into the map must OVERRIDE later entries on its box
+  // (first match wins, and i precedes them): subtract its box from every
+  // existing entry, then add the box itself. Subtracting the map from
+  // the box instead would invert first-match order and mislabel rules
+  // whose removal exposes an opposite-action rule behind a same-action
+  // catch-all (caught by the audit-vs-removal differential test).
   const redundant = new Array<boolean>(n).fill(true);
   for (const part of PARTITIONS) {
     const perRule = effectiveBoxes.get(partitionKey(part)) as Box[][];
-    const decision: { box: Box; action: Action }[] = [];
+    let decision: { box: Box; action: Action }[] = [];
     for (let i = n - 1; i >= 0; i--) {
       const rule = policy.rules[i];
       const pieces = perRule[i];
@@ -341,8 +347,14 @@ export function auditPolicy(
       }
       const box = ruleBox(rule, part);
       if (box !== null) {
-        const fresh = subtractMany([box], decision.map((d) => d.box), budget);
-        for (const piece of fresh) decision.push({ box: piece, action: rule.action });
+        const next: { box: Box; action: Action }[] = [];
+        for (const entry of decision) {
+          for (const piece of subtractBox(entry.box, box, budget)) {
+            next.push({ box: piece, action: entry.action });
+          }
+        }
+        next.push({ box, action: rule.action });
+        decision = next;
       }
     }
   }

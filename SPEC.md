@@ -137,7 +137,8 @@ Ports: decimal, no leading zeros, 0–65535, range `lo<=hi`.
 - **audit A** — per rule: `effective` (some packet reaches it),
   `shadowed` (no packet reaches it; flagged `union-shadow` when no single
   earlier rule covers it but their union does), `redundant` (removing it
-  does not change the allow region — checked by exact re-verification).
+  does not change the allow region — decided on the suffix decision map
+  and differentially tested against removal-equivalence).
 - **convert** — to `dsl`, `json`, or `aws-sg`. Conversion to `aws-sg`
   succeeds only if the allow region is independent of `dst` and `sport`;
   the candidate group is built from the exact projection of the allow
