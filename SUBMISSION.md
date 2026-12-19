@@ -23,13 +23,13 @@ npm test
 node src/cli.ts diff examples/before.rp examples/after.rp
 ```
 
-Playground: open `web/index.html` (same tested core, bundled to
-`web/ruleproof.js`). Demo video: `demo/demo.mp4` (68 s, readable slides
+Playground (live): https://cdn.statically.io/gh/fithriyah9/ruleproof/gh-pages/index.html
+(same tested core, bundled to `web/ruleproof.js`; local copy `web/index.html`). Demo video: `demo/demo.mp4` (68 s, readable slides
 with real CLI output; rebuild with `python3 demo/make_demo.py`).
 
 **Verified claims (measured 19 Dec 2026, this repo):**
 
-- Test suite: **109/109 pass** (`npm test`, one command, no install) —
+- Test suite: **125/125 pass** (`npm test`, one command, no install) —
   62 hostile-input rejections, exhaustive mini-domain oracle
   (2,617,920 packets × 40 policies vs naive evaluator), 3,000 seeded
   policy pairs vs brute force with every witness re-confirmed, 5,000
@@ -39,7 +39,12 @@ with real CLI output; rebuild with `python3 demo/make_demo.py`).
   solver, CLI exit codes 0/1/2/3, web-bundle parity, plus 7 held-out
   cases added after the main suite (unicode digits, sport-only diff,
   IPv6 /127 split, duplicate priorities, CRLF/tab/comments, eval port
-  misuse, `--budget 1`).
+  misuse, `--budget 1`), plus a second hostile pass: audit redundancy
+  differentially verified against removal-equivalence on 250 seeded
+  policies (caught and fixed a real first-match-order bug), canonical
+  JSON numbers, escape-evaded duplicate keys, oversized-input rejection
+  before loading, bracketed IPv6 witnesses, AWS `-1/-1` encoding and
+  oversized-group refusal, 200 conversion round-trips.
 - Every README claim is mapped to its backing test in `CLAIMS.md`.
 - Ambiguous input is rejected, never guessed: octal-looking/shorthand/
   hex IPv4, host-bit CIDRs, ports on icmp, duplicate JSON keys, ICMP
@@ -63,9 +68,8 @@ ICMP type/code, L7 fields, vendor formats beyond the AWS subset.
   (codeolympics.com/winter-2026). Rubric: Functionality 30, Discipline
   Mastery 30, Code Quality 20, Innovation 20. Precision gold $300,
   overall champion $800.
-- GitHub Pages: `web/index.html` + `web/ruleproof.js` are Pages-ready
-  (relative script path). Enabling needs repo Settings → Pages (source:
-  GitHub Actions publishing `web/`, or move `web/` content to `/docs`).
-  Not enabled from the build VM: no `gh` auth token there, and repo
-  visibility was not changed (private-by-default rule) — Pages on a
-  private repo needs a paid plan, so going public is an owner decision.
+- Live link: gh-pages branch pushed (index.html + ruleproof.js);
+  GitHub Pages itself still needs Settings → Pages enablement (source:
+  gh-pages branch) — until then the statically.io CDN link above serves
+  the same branch and is verified live. Repo is public; keep public
+  until 8 Jan 2027 per brief.

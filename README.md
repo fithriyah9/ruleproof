@@ -33,8 +33,10 @@ node src/cli.ts convert examples/web-sg.json --to dsl
 node src/cli.ts convert examples/before.rp --to aws-sg   # refuses, with witness
 ```
 
-Or open `web/index.html` in a browser — the playground runs the same tested
-core, bundled by `scripts/build-web.mjs` into `web/ruleproof.js`.
+Or use the live playground:
+https://cdn.statically.io/gh/fithriyah9/ruleproof/gh-pages/index.html
+(same tested core, bundled by `scripts/build-web.mjs` into
+`web/ruleproof.js`; also openable locally as `web/index.html`).
 
 Exit codes: `0` ok/equivalent · `1` differ/impossible · `2` parse/usage ·
 `3` budget exceeded · `4` internal error.
