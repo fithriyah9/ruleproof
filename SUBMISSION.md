@@ -23,7 +23,7 @@ npm test
 node src/cli.ts diff examples/before.rp examples/after.rp
 ```
 
-Playground (live): https://cdn.statically.io/gh/fithriyah9/ruleproof/gh-pages/index.html
+Playground (live): https://fithriyah9.github.io/ruleproof/ (mirror: https://cdn.statically.io/gh/fithriyah9/ruleproof/gh-pages/index.html)
 (same tested core, bundled to `web/ruleproof.js`; local copy `web/index.html`). Demo video: `demo/demo.mp4` (68 s, readable slides
 with real CLI output; rebuild with `python3 demo/make_demo.py`).
 
@@ -68,8 +68,9 @@ ICMP type/code, L7 fields, vendor formats beyond the AWS subset.
   (codeolympics.com/winter-2026). Rubric: Functionality 30, Discipline
   Mastery 30, Code Quality 20, Innovation 20. Precision gold $300,
   overall champion $800.
-- Live link: gh-pages branch pushed (index.html + ruleproof.js);
-  GitHub Pages itself still needs Settings → Pages enablement (source:
-  gh-pages branch) — until then the statically.io CDN link above serves
-  the same branch and is verified live. Repo is public; keep public
-  until 8 Jan 2027 per brief.
+- Live link: GitHub Pages live at https://fithriyah9.github.io/ruleproof/
+  (source: gh-pages branch, verified 20 Dec 2026); statically.io mirror
+  also verified live. Early submission sent 20 Dec 2026 11:44 WIB via
+  Tally form, confirmation email "Submission received" received; final
+  resubmission (same team name + contact email) due before 21 Dec
+  18:00 UTC. Repo is public; keep public until 8 Jan 2027 per brief.

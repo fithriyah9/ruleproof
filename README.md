@@ -34,7 +34,7 @@ node src/cli.ts convert examples/before.rp --to aws-sg   # refuses, with witness
 ```
 
 Or use the live playground:
-https://cdn.statically.io/gh/fithriyah9/ruleproof/gh-pages/index.html
+https://fithriyah9.github.io/ruleproof/ (mirror: https://cdn.statically.io/gh/fithriyah9/ruleproof/gh-pages/index.html)
 (same tested core, bundled by `scripts/build-web.mjs` into
 `web/ruleproof.js`; also openable locally as `web/index.html`).
 
